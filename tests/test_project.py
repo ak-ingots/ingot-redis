@@ -5,13 +5,14 @@ import typing as t
 import unittest
 from unittest import mock
 
+from ingots.defaults import Project
+from ingots.defaults.cli import CommandRunner
+
 import ingot_redis
 from ingot_redis.__main__ import main
 from ingot_redis.logging import RedisLoggingUnit
 from ingot_redis.settings import RedisSettingsUnit
 from ingot_redis.settings.configs import RedisConfigs
-from ingots.defaults import Project
-from ingots.defaults.cli import CommandRunner
 
 
 class ProjectTestCase(unittest.TestCase):

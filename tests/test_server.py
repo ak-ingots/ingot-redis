@@ -9,9 +9,10 @@ import typing as t
 import unittest
 from unittest import mock
 
+from redis.exceptions import AuthenticationError
+
 from ingot_redis import RedisProject
 from ingot_redis.redis.clients import DefaultRedisClient
-from redis.exceptions import AuthenticationError
 
 PORT = os.environ.get("INGOT_REDIS_TEST_PORT")
 
