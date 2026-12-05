@@ -6,11 +6,12 @@ import typing as t
 import unittest
 from unittest import mock
 
-from ingot_redis import RedisProject
-from ingot_redis.redis.clients import DefaultRedisClient, base
 from ingots.defaults.cli import CommandRunner
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError
+
+from ingot_redis import RedisProject
+from ingot_redis.redis.clients import DefaultRedisClient, base
 
 
 def find_closed_port() -> int:
