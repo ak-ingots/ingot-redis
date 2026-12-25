@@ -5,6 +5,13 @@ and TestPyPI since 2021, is the previous implementation.
 
 <!-- towncrier release notes start -->
 
+## [0.9.0] - 2026-12-25
+### Added
+- Added the bootstrap `ingot-redis/project`, a project that uses Redis: its settings and logging units, the project, an entry point and a test, flat or as a package.
+
+### Changed
+- On ingots 0.41.
+
 ## [0.8.0] - 2026-12-24
 ### Changed
 - On ingots 0.40.
