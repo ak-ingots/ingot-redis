@@ -82,6 +82,16 @@ uv run python -m app settings list    # the configs, REDIS_* among them
 uv run python -m app components list  # the clients, redis.clients.default among them
 ```
 
+`ingot-redis/project` writes the project of an application over Redis, over
+`ingots/project` (which it includes, with its `--name` and `--parent`): the
+settings and logging units over those of the addon, the project, an entry
+point and a test. With no name it is a flat application; with one, a package:
+
+```sh
+uvx --from ak-py-bootstrap --with ingot-redis bootstrap build ingot-redis/project \
+    --name demo-shop --parent shop
+```
+
 ### Use the clients
 
 `project.redis.clients.default` is a component holding redis-py's
