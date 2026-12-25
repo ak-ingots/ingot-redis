@@ -19,6 +19,12 @@ A library (ADR 0003), Python >= 3.14, part of the
 - `redis/`: the Redis unit; `clients/` the clients, `BaseRedisClient`, a
   component holding redis-py's `redis.asyncio.Redis`, with hooks for its
   configs; `DefaultRedisClient` on `REDIS_DEFAULT_*`.
+- `py_bootstrap/`, the domain `ingot-redis` of `bootstrap`: `project/`
+  (`ingot-redis/project`, including `ingots/project` and owning its files
+  that differ: `project.py`, `settings.py`, `logging.py`), its templates and
+  the test of each in `tests/py_bootstrap/`; the `Params` are those of
+  `ingots.py_bootstrap`; the templates are plain, and no tool of the checks
+  reads them (`*.tmpl`).
 - `tests/test_readme.py` runs the README for consumers; `make integration`
   runs `tests/test_server.py` against the Redis of `docker-compose.yml`, in
   `make check` too: it needs Docker. `python -m ingot_redis` runs the addon

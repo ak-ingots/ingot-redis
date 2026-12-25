@@ -22,13 +22,16 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "ingots>=0.40.0,<0.41",
+    "ingots>=0.41.0,<0.42",
     "redis>=8.1.0,<9",
 ]
 
 # The extras of redis-py, passed through: they change no code of the addon.
 [project.optional-dependencies]
 hiredis = ["redis[hiredis]"]
+
+[project.entry-points.py_bootstrap]
+ingot-redis = "ingot_redis.py_bootstrap"
 
 [project.urls]
 repository = "https://github.com/ak-ingots/ingot-redis"
@@ -58,6 +61,7 @@ dev = [
     "flake8-pyproject",
     "isort",
     "mypy",
+    "ak-py-bootstrap>=0.14.0,<0.15",
 ]
 changelog = ["towncrier"]
 
