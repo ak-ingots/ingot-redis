@@ -7,8 +7,25 @@ import typing as t
 
 from ingots.puer import Component
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialWithJitterBackoff
+from redis.exceptions import ConnectionError
 
 logger = logging.getLogger(__name__)
+
+
+def build_retry() -> Retry:
+    """
+    The retries of redis-py, ten in about four seconds, of a connection lost
+    or refused alone: the server restarted. Not of a timeout, as redis-py
+    does: the server may have run the command, and the timeout would last
+    eleven times what the configs tell.
+    """
+    return Retry(
+        ExponentialWithJitterBackoff(base=0.01, cap=1),
+        10,
+        supported_errors=(ConnectionError,),
+    )
 
 
 class BaseRedisClient(Component):
@@ -29,6 +46,9 @@ class BaseRedisClient(Component):
     :meth:`_get_password`, :meth:`_is_tls`, :meth:`_get_timeout` and
     :meth:`_is_ping_on_start`; :meth:`_get_options` adds options of
     redis-py.
+
+    A command whose connection is lost is tried again, by
+    :func:`build_retry`; one that timed out is not.
     """
 
     SHUTDOWN_ORDER = 8
@@ -52,6 +72,7 @@ class BaseRedisClient(Component):
     async def _configure(self) -> None:
         user = self._get_user()
         timeout = self._get_timeout()
+        options = {"retry": build_retry(), **self._get_options()}
         client = Redis(
             host=self._get_host(),
             port=self._get_port(),
@@ -61,7 +82,7 @@ class BaseRedisClient(Component):
             ssl=self._is_tls(),
             socket_timeout=timeout,
             socket_connect_timeout=timeout,
-            **self._get_options(),
+            **options,
         )
         as_user = f" as {user}" if user else ""
         if self._is_ping_on_start():
@@ -115,6 +136,7 @@ class BaseRedisClient(Component):
     def _get_options(self) -> dict[str, t.Any]:
         """
         Other options of :class:`~redis.asyncio.Redis`, such as
-        ``decode_responses`` or ``ssl_ca_certs``: none by default.
+        ``decode_responses`` or ``ssl_ca_certs``, or a ``retry`` in place of
+        that of the addon: none by default.
         """
         return {}
