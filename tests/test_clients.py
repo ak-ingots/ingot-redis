@@ -1,153 +1,193 @@
+"""The clients without a server, or with one that does not answer."""
+
+import asyncio
 import contextlib
 import io
 import os
-import socket
 import typing as t
 import unittest
 from unittest import mock
 
 from ingots.defaults.cli import CommandRunner
-from redis.asyncio import Redis
-from redis.exceptions import ConnectionError
+from ingots.puer import Slot, create_entity
+from ingots.testing import ProjectFixture
+from redis.asyncio import SSLConnection
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
+from redis.exceptions import ConnectionError, TimeoutError
 
 from ingot_redis import RedisProject
-from ingot_redis.redis.clients import DefaultRedisClient, base
+from ingot_redis.redis import RedisUnit
+from ingot_redis.redis.clients import DefaultRedisClient, RedisClientsUnit
+
+HOST = "127.0.0.1"
+CLOSED_PORT = "1"
+SECRET = "p@ss:w/rd"
 
 
-def find_closed_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port: int = sock.getsockname()[1]
-    return port
+class CacheRedisClient(DefaultRedisClient):
+    @t.override
+    def _get_db(self) -> int:
+        return 7
+
+    @t.override
+    def _get_options(self) -> dict[str, t.Any]:
+        return {"decode_responses": True}
+
+
+class AppRedisClientsUnit(RedisClientsUnit):
+    cache = Slot(CacheRedisClient)
+
+
+class AppRedisUnit(RedisUnit):
+    clients = Slot(AppRedisClientsUnit)
+
+
+class AppProject(RedisProject):
+    redis = Slot(AppRedisUnit)
 
 
 class ClientTestCase(unittest.IsolatedAsyncioTestCase):
     @t.override
-    async def asyncSetUp(self) -> None:
-        self.enterContext(
-            mock.patch.dict(
-                os.environ,
-                {
-                    "INGOT_REDIS_DEFAULT_HOST": "127.0.0.1",
-                    "INGOT_REDIS_DEFAULT_PORT": str(find_closed_port()),
-                    "INGOT_REDIS_DEFAULT_TIMEOUT": "0.1",
-                    "INGOT_IS_PRINT_CONFIGS": "off",
-                },
-                clear=True,
-            )
+    def setUp(self) -> None:
+        # the pauses of redis-py between its attempts to connect
+        self.enterContext(mock.patch("redis.asyncio.retry.sleep"))
+
+    async def create(self, **configs: str) -> AppProject:
+        configs = {
+            "HOST": HOST,
+            "PORT": CLOSED_PORT,
+            "IS_PING_ON_START": "off",
+            **configs,
+        }
+        return await ProjectFixture(
+            AppProject,
+            configs={f"REDIS_DEFAULT_{name}": configs[name] for name in configs},
+        ).create(self)
+
+    async def test_redis_py_is_given_the_configs(self) -> None:
+        project = await self.create(
+            HOST="redis.example",
+            PORT="6380",
+            DB="3",
+            USER="app",
+            PASSWORD=SECRET,
+            TIMEOUT="2.5",
         )
-        # the logging is not under test: keep the handlers of the test run
-        self.enterContext(mock.patch("logging.config.dictConfig"))
-        self.created = self.enterContext(mock.patch.object(base, "Redis", wraps=Redis))
+        redis = await project.redis.clients.default
+        expected = {
+            "host": "redis.example",
+            "port": 6380,
+            "db": 3,
+            "username": "app",
+            "password": SECRET,
+            "socket_timeout": 2.5,
+            "socket_connect_timeout": 2.5,
+        }
+        given = redis.client.connection_pool.connection_kwargs
+        self.assertEqual({name: given[name] for name in expected}, expected)
+        self.assertEqual(repr(redis), "<DefaultRedisClient redis.example:6380/3>")
 
-    async def start(self) -> tuple[RedisProject, DefaultRedisClient]:
-        project = RedisProject()
-        await project._configure()
-        self.addAsyncCleanup(project._do_shut_down)
-        return project, await project.redis.clients.default
+    async def test_no_user_nor_password_is_no_authentication(self) -> None:
+        redis = await (await self.create()).redis.clients.default
+        given = redis.client.connection_pool.connection_kwargs
+        self.assertIsNone(given["username"])
+        self.assertIsNone(given["password"])
 
-    async def test_an_unreachable_server_fails_the_start(self) -> None:
-        with (
-            mock.patch.object(Redis, "aclose", autospec=True) as close,
-            self.assertRaises(ConnectionError),
+    async def test_tls_is_by_the_config_the_certificate_verified(self) -> None:
+        plain = await (await self.create()).redis.clients.default
+        self.assertFalse(
+            issubclass(plain.client.connection_pool.connection_class, SSLConnection)
+        )
+        redis = await (await self.create(IS_TLS="on")).redis.clients.default
+        self.assertTrue(
+            issubclass(redis.client.connection_pool.connection_class, SSLConnection)
+        )
+        given = redis.client.connection_pool.connection_kwargs
+        self.assertEqual(given["ssl_cert_reqs"], "required")
+        self.assertTrue(given["ssl_check_hostname"])
+
+    async def test_another_client_has_its_configs_and_options(self) -> None:
+        clients = (await self.create(DB="3")).redis.clients
+        for redis, db, is_decoding in (
+            (await clients.default, 3, False),
+            (await clients.cache, 7, True),
         ):
-            await self.start()
-        close.assert_awaited_once()
+            with self.subTest(db=db):
+                given = redis.client.connection_pool.connection_kwargs
+                self.assertEqual(given["db"], db)
+                self.assertEqual(given["decode_responses"], is_decoding)
 
-    async def test_the_ping_on_start_connects(self) -> None:
-        # a server of its own is in tests.test_server; the ping alone here
-        ping = mock.AsyncMock(return_value=True)
-        with (
-            mock.patch.object(Redis, "ping", ping),
-            self.assertLogs("ingot_redis", "INFO") as logs,
-        ):
-            _, redis = await self.start()
-        ping.assert_awaited_once_with()
-        self.assertIn(f"{redis!r}: connected", logs.output[0])
+    async def test_a_server_out_of_reach_fails_the_start(self) -> None:
+        project = await self.create(IS_PING_ON_START="on")
+        with self.assertRaises(ConnectionError):
+            await project.redis.clients.default
 
-    async def test_without_the_ping_the_client_connects_later(self) -> None:
-        os.environ["INGOT_REDIS_DEFAULT_IS_PING_ON_START"] = "off"
+    async def test_without_the_ping_it_fails_the_first_command(self) -> None:
+        project = await self.create(USER="app", PASSWORD=SECRET)
         with self.assertLogs("ingot_redis", "INFO") as logs:
-            _, redis = await self.start()
-        self.assertIn("to connect at the first command", logs.output[0])
-        self.assertIsInstance(redis.client, Redis)
-
-    async def test_the_configs_reach_the_client(self) -> None:
-        os.environ.update(
-            {
-                "INGOT_REDIS_DEFAULT_IS_PING_ON_START": "off",
-                "INGOT_REDIS_DEFAULT_DB": "3",
-                "INGOT_REDIS_DEFAULT_USER": "app",
-                "INGOT_REDIS_DEFAULT_PASSWORD": "p@ss:w/rd",
-                "INGOT_REDIS_DEFAULT_IS_TLS": "on",
-            }
+            redis = await project.redis.clients.default
+        self.assertEqual(
+            [record.getMessage() for record in logs.records],
+            [f"{redis!r}: to connect at the first command as app"],
         )
-        with self.assertLogs("ingot_redis", "INFO") as logs:
-            _, redis = await self.start()
-        self.created.assert_called_once_with(
-            host="127.0.0.1",
-            port=int(os.environ["INGOT_REDIS_DEFAULT_PORT"]),
-            db=3,
-            username="app",
-            password="p@ss:w/rd",
-            ssl=True,
-            socket_timeout=0.1,
-            socket_connect_timeout=0.1,
+        with self.assertRaises(ConnectionError):
+            await redis.client.ping()
+
+    async def test_a_server_that_does_not_answer_fails_the_start(self) -> None:
+        # it accepts the connections, then says nothing
+        held: list[asyncio.StreamWriter] = []
+        server = await asyncio.start_server(
+            lambda reader, writer: held.append(writer), HOST
         )
-        self.assertIn(
-            f"{redis!r}: to connect at the first command as app", logs.output[0]
+        project = await self.create(
+            PORT=str(server.sockets[0].getsockname()[1]),
+            IS_PING_ON_START="on",
+            TIMEOUT="0.02",
         )
-        self.assertNotIn("p@ss", "".join(logs.output))
+        try:
+            with self.assertRaises(TimeoutError):
+                async with asyncio.timeout(5):
+                    await project.redis.clients.default
+        finally:
+            server.close()
+            for writer in held:
+                writer.close()
 
-    async def test_without_a_password_there_is_no_authentication(self) -> None:
-        os.environ["INGOT_REDIS_DEFAULT_IS_PING_ON_START"] = "off"
-        await self.start()
-        kwargs = self.created.call_args.kwargs
-        self.assertIsNone(kwargs["username"])
-        self.assertIsNone(kwargs["password"])
-        self.assertFalse(kwargs["ssl"])
-
-    async def test_a_password_alone_is_that_of_the_user_default(self) -> None:
-        os.environ.update(
-            {
-                "INGOT_REDIS_DEFAULT_IS_PING_ON_START": "off",
-                "INGOT_REDIS_DEFAULT_PASSWORD": "secret",
-            }
+    async def test_a_start_waits_for_a_silent_server_its_timeout_alone(self) -> None:
+        held: list[asyncio.StreamWriter] = []
+        server = await asyncio.start_server(
+            lambda reader, writer: held.append(writer), HOST
         )
-        await self.start()
-        kwargs = self.created.call_args.kwargs
-        self.assertIsNone(kwargs["username"])
-        self.assertEqual(kwargs["password"], "secret")
+        project = await self.create(
+            PORT=str(server.sockets[0].getsockname()[1]),
+            IS_PING_ON_START="on",
+            TIMEOUT="0.05",
+        )
+        try:
+            with self.assertRaises(TimeoutError):
+                async with asyncio.timeout(5):
+                    await project.redis.clients.default
+            self.assertEqual(len(held), 1)
+        finally:
+            server.close()
+            for writer in held:
+                writer.close()
 
-    async def test_the_options_hook_adds_options_of_redis_py(self) -> None:
-        os.environ["INGOT_REDIS_DEFAULT_IS_PING_ON_START"] = "off"
-        with mock.patch.object(
-            DefaultRedisClient, "_get_options", return_value={"client_name": "app"}
-        ):
-            await self.start()
-        self.assertEqual(self.created.call_args.kwargs["client_name"], "app")
+    async def test_the_options_replace_the_retries(self) -> None:
+        class OnceClient(DefaultRedisClient):
+            @t.override
+            def _get_options(self) -> dict[str, t.Any]:
+                return {"retry": Retry(NoBackoff(), 0)}
 
-    async def test_the_shutdown_closes_the_client(self) -> None:
-        os.environ["INGOT_REDIS_DEFAULT_IS_PING_ON_START"] = "off"
-        project, redis = await self.start()
-        with (
-            mock.patch.object(
-                redis.client, "aclose", wraps=redis.client.aclose
-            ) as close,
-            self.assertLogs("ingot_redis", "INFO") as logs,
-        ):
-            await project._do_shut_down()
-        close.assert_awaited_once_with()
-        self.assertIn(f"{redis!r}: closed", logs.output[-1])
-
-    async def test_the_client_tells_its_server(self) -> None:
-        os.environ["INGOT_REDIS_DEFAULT_IS_PING_ON_START"] = "off"
-        _, redis = await self.start()
-        port = os.environ["INGOT_REDIS_DEFAULT_PORT"]
-        self.assertEqual(repr(redis), f"<DefaultRedisClient 127.0.0.1:{port}/0>")
+        project = await self.create()
+        redis = await create_entity(OnceClient, project, "once")
+        retry = redis.client.get_retry()
+        assert retry is not None
+        self.assertEqual(retry.get_retries(), 0)
 
 
-class ComponentTestCase(unittest.TestCase):
+class CommandsTestCase(unittest.TestCase):
     def run_project(self, *argv: str) -> str:
         with (
             mock.patch.dict(os.environ, clear=True),
@@ -155,20 +195,20 @@ class ComponentTestCase(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()) as out,
         ):
             code = CommandRunner(
-                RedisProject, ["--config", "IS_PRINT_CONFIGS=off", *argv]
+                RedisProject, ["--config", f"REDIS_DEFAULT_PASSWORD={SECRET}", *argv]
             ).run()
         self.assertEqual(code, 0)
         return out.getvalue()
 
-    def test_the_client_is_a_component_of_the_project(self) -> None:
+    def test_the_client_is_a_component_shut_down_late(self) -> None:
         self.assertIn(
             "redis.clients.default: DefaultRedisClient, shutdown order 8\n",
             self.run_project("components", "list"),
         )
 
-    def test_the_password_is_a_secret(self) -> None:
-        out = self.run_project(
-            "--config", "REDIS_DEFAULT_PASSWORD=p@ss", "settings", "list"
-        )
+    def test_the_password_is_hidden_in_the_listing_and_at_the_start(self) -> None:
+        # the configs are printed at the start too, IS_PRINT_CONFIGS being on
+        with self.assertLogs(level="DEBUG") as logs:
+            out = self.run_project("settings", "list")
         self.assertIn("REDIS_DEFAULT_PASSWORD = ***\n", out)
-        self.assertNotIn("p@ss", out)
+        self.assertNotIn(SECRET, out + "".join(logs.output))

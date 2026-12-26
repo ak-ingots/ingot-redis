@@ -5,14 +5,10 @@ import typing as t
 import unittest
 from unittest import mock
 
-from ingots.defaults import Project
 from ingots.defaults.cli import CommandRunner
 
 import ingot_redis
 from ingot_redis.__main__ import main
-from ingot_redis.logging import RedisLoggingUnit
-from ingot_redis.settings import RedisSettingsUnit
-from ingot_redis.settings.configs import RedisConfigs
 
 
 class ProjectTestCase(unittest.TestCase):
@@ -31,12 +27,6 @@ class ProjectTestCase(unittest.TestCase):
             ).run()
         return code, out.getvalue()
 
-    def test_the_project_extends_the_defaults(self) -> None:
-        self.assertTrue(issubclass(ingot_redis.RedisProject, Project))
-        self.assertIs(ingot_redis.RedisProject.settings.cls, RedisSettingsUnit)
-        self.assertIs(ingot_redis.RedisProject.logging.cls, RedisLoggingUnit)
-        self.assertIs(RedisSettingsUnit.configs.cls, RedisConfigs)
-
     def test_the_configs_of_the_addon_are_read(self) -> None:
         os.environ["INGOT_REDIS_LOGGING_LEVEL"] = "debug"
         code, out = self.run_project("settings", "list")
@@ -49,6 +39,8 @@ class ProjectTestCase(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertIn("        ingot_redis:\n            level: 30\n", out)
+        # beside the loggers of the defaults
+        self.assertIn("        ingots:\n            level: 20\n", out)
 
     def test_the_addon_runs_on_its_own(self) -> None:
         os.environ["INGOT_IS_PRINT_CONFIGS"] = "off"

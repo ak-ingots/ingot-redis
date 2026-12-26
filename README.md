@@ -115,6 +115,13 @@ set in a subclass of `RedisUnit` as `clients`; the project takes it as
 The extra of redis-py is that of the addon too:
 `uv add "ingot-redis[hiredis]"`.
 
+A command whose reply does not come in `REDIS_DEFAULT_TIMEOUT` fails with the
+`TimeoutError` of redis-py and is not run again: the server may have run it.
+A connection lost or refused is tried again, ten times in about four seconds,
+so that a short restart of the server is waited out; a command sent just before the
+loss may then run twice, an `INCR` counting two. Where it must not, give an
+own `retry` in `_get_options()`: `{"retry": Retry(NoBackoff(), 0)}`.
+
 ### Configs
 
 Set as environment variables with the prefix of the project
