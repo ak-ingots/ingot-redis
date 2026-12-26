@@ -5,6 +5,16 @@ and TestPyPI since 2021, is the previous implementation.
 
 <!-- towncrier release notes start -->
 
+## [0.10.0] - 2026-12-26
+### Changed
+- Moved on to ingots 0.42.
+
+### Fixed
+- A command that timed out is not run again: redis-py did it up to ten times, one
+  `INCR` counting eleven, and `REDIS_DEFAULT_TIMEOUT` lasted eleven times what it
+  says. A connection lost or refused is still tried again; `_get_options()` may
+  give a `retry` of its own.
+
 ## [0.9.0] - 2026-12-25
 ### Added
 - Added the bootstrap `ingot-redis/project`, a project that uses Redis: its settings and logging units, the project, an entry point and a test, flat or as a package.
